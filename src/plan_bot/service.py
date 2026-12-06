@@ -103,6 +103,13 @@ class NotificationsBlocked(Exception):
     """
 
 
+class NotDelivered(Exception):
+    """Raised by a notifier for an expected failure (no adapter for the platform, say).
+
+    Handled like any failed send, but logged as a one-line warning instead of a traceback.
+    """
+
+
 class MaybeDelivered(Exception):
     """Raised by a notifier when the message may already be in the chat despite the error.
 
@@ -901,6 +908,9 @@ class BotService:
                 weekly_summary=False,
             )
             return Delivery.BLOCKED
+        except NotDelivered as exc:
+            log.warning("message not delivered: %s", exc)
+            return Delivery.FAILED
         except MaybeDelivered:
             # The user has the start of the message; repeating it would be worse.
             log.warning("message delivered only in part", extra={"chat": self._chat_tag(sub)})
@@ -918,6 +928,7 @@ __all__ = [
     "FeedSource",
     "MaybeDelivered",
     "NoFeedError",
+    "NotDelivered",
     "NotificationsBlocked",
     "Notifier",
     "UserError",

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -425,3 +426,15 @@ async def test_summaries_and_notices_are_not_resent_when_recording_fails(
     for tick in range(4):
         await send(sunday + timedelta(seconds=30 * tick))
     assert len(notifier.delivered) == 1
+
+
+async def test_no_adapter_is_a_warning_without_a_traceback(
+    repo: Repository, settings: Settings, caplog: pytest.LogCaptureFixture
+) -> None:
+    service = make_service(repo, settings, MultiNotifier())
+    await lecture_only(service)
+    with caplog.at_level(logging.WARNING, logger="plan_bot"):
+        await service.send_due_reminders(DUE)
+    records = [r for r in caplog.records if r.name.startswith("plan_bot")]
+    assert [r.getMessage() for r in records] == ["message not delivered: no adapter for telegram"]
+    assert all(r.exc_info is None for r in records)
