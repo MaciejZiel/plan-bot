@@ -16,11 +16,18 @@ RUN useradd --create-home --uid 10001 planbot \
     && mkdir /data \
     && chown planbot /data
 COPY --from=build /app/.venv /app/.venv
+# DATABASE_URL is an absolute path into the volume. A relative one from .env would
+# resolve against WORKDIR (/data/data/...), so .env.example leaves it unset.
 ENV PATH=/app/.venv/bin:$PATH \
     PYTHONUNBUFFERED=1 \
-    DATABASE_URL=sqlite+aiosqlite:////data/plan-bot.db
+    DATABASE_URL=sqlite+aiosqlite:////data/plan-bot.db \
+    PLAN_BOT_HEARTBEAT_FILE=/tmp/plan-bot.heartbeat
 USER planbot
 WORKDIR /data
 VOLUME ["/data"]
+# Healthy while the scheduler keeps finishing ticks (each one queries the database);
+# see `plan-bot healthcheck`.
+HEALTHCHECK --interval=60s --timeout=10s --start-period=120s --retries=3 \
+    CMD ["plan-bot", "healthcheck"]
 ENTRYPOINT ["plan-bot"]
 CMD ["run"]

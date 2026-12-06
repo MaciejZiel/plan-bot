@@ -11,6 +11,7 @@ import contextlib
 import logging
 from collections.abc import Awaitable, Callable
 from datetime import datetime
+from pathlib import Path
 
 from plan_bot.service import BotService, utc_now
 
@@ -24,10 +25,13 @@ class Scheduler:
         *,
         tick_seconds: float = 30,
         clock: Callable[[], datetime] = utc_now,
+        heartbeat: Path | None = None,
     ) -> None:
         self.service = service
         self.tick_seconds = tick_seconds
         self.clock = clock
+        #: Touched after each tick whose jobs all succeeded (the container health check).
+        self.heartbeat = heartbeat
         self._ticks = 0
         #: Set after every completed tick; the health endpoint watches it.
         self.last_tick_at: datetime | None = None
@@ -61,6 +65,11 @@ class Scheduler:
             )
         self.last_tick_ok = await self._run_jobs(now, jobs)
         self.last_tick_at = utc_now()
+        if self.last_tick_ok and self.heartbeat is not None:
+            try:
+                self.heartbeat.touch()
+            except OSError:
+                log.warning("cannot touch the heartbeat file %s", self.heartbeat)
 
     async def wait_for_refresh(self) -> None:
         """Wait until the background refresh started by the last tick (if any) is done."""

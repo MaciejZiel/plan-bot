@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import pytest
 
@@ -134,3 +136,28 @@ async def test_cancelling_run_cancels_the_refresh(
         await task
     assert scheduler._refreshing is not None
     assert scheduler._refreshing.cancelled()
+
+
+async def test_a_good_tick_touches_the_heartbeat_file(
+    service: BotService, clock: FakeClock, tmp_path: Path
+) -> None:
+    heartbeat = tmp_path / "heartbeat"
+    scheduler = Scheduler(service, clock=clock, heartbeat=heartbeat)
+    await scheduler.tick()
+    await scheduler.wait_for_refresh()
+    assert heartbeat.exists()
+    assert time.time() - heartbeat.stat().st_mtime < 5
+
+
+async def test_a_failing_tick_leaves_the_heartbeat_alone(
+    service: BotService, clock: FakeClock, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def broken(now: datetime) -> int:
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(service, "send_due_reminders", broken)
+    heartbeat = tmp_path / "heartbeat"
+    scheduler = Scheduler(service, clock=clock, heartbeat=heartbeat)
+    await scheduler.tick()
+    await scheduler.wait_for_refresh()
+    assert not heartbeat.exists()
