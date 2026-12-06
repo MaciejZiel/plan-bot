@@ -6,7 +6,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Fixed
+- A date-only `EXDATE` (`EXDATE;VALUE=DATE:20261102`) was ignored, so a class cancelled for the
+  day still showed up and got reminders. It now removes every occurrence on that local date.
+- A reminder, weekly summary or re-upload notice was marked as sent before it was sent, so a
+  Discord or Telegram error lost it. It is now recorded after delivery and a failed one is tried
+  again on later ticks (three tries, 30 s and 60 s apart). A long message that fails after its
+  first part counts as delivered, so nobody gets the same start twice.
+- The reminder pass ran two queries per chat every 30 s; it now runs one for all lessons and one
+  for all sent markers.
+
+### Changed
+- `.env.example` no longer sets `DATABASE_URL` (a relative SQLite path there overrode the Docker
+  image's `/data/plan-bot.db`) and uses `DISCORD_DEV_GUILD_ID` instead of the old name.
+
 ### Added
+- `plan-bot healthcheck` and a Docker `HEALTHCHECK`: the scheduler touches
+  `PLAN_BOT_HEARTBEAT_FILE` after every tick whose jobs succeeded, and the check fails when the
+  file is older than four ticks (at least two minutes).
 - A reminder when a class starts ("Starting now: Algorithms and Data Structures"), on by default.
   `/remind start on|off` toggles it (Discord: `/remind start`), independent of the reminder before
   the class set with `/remind 15`; `/remind off` turns both off and `/remind list` shows both.
