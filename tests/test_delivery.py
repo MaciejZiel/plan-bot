@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
+import aiohttp
 import discord
 import pytest
 from sqlalchemy import event
@@ -380,3 +381,15 @@ async def test_query_count_follows_distinct_reminder_settings_not_chats(
     lesson_queries = [s for s in statements if "FROM lessons" in s]
     assert len(lesson_queries) == 2
     assert all("subscriptions.reminder_minutes" in s for s in lesson_queries)
+
+
+async def test_a_discord_connect_timeout_is_retried(
+    transports: tuple[BotService, FakeTelegramApi, FakeDiscordUser],
+) -> None:
+    service, _, dm = transports
+    await lecture_only(service, user_chat(7))
+    dm.errors = [aiohttp.ConnectionTimeoutError()]
+    assert await service.send_due_reminders(DUE) == 0
+    assert await service.send_due_reminders(DUE + timedelta(seconds=30)) == 1
+    assert len(dm.sent) == 1
+

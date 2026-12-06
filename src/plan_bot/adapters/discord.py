@@ -30,6 +30,7 @@ from discord.app_commands import locale_str
 
 from plan_bot import intent as intent_rules
 from plan_bot.adapters import discord_render as render
+from plan_bot.adapters import may_have_arrived
 from plan_bot.commands import COMMANDS, Button, CommandSpec, Reply, menu_buttons, parse_command
 from plan_bot.i18n import DEFAULT_LANG, LANG_NAMES, LANGS, lang_for_locale, tr
 from plan_bot.repository import ChatRef
@@ -621,7 +622,7 @@ class DiscordAdapter:
                 raise NotificationsBlocked(f"user {ident} does not accept DMs") from None
             raise ChatUnavailable(f"no permission to post in channel {ident}") from None
         except Exception as exc:  # outages and timeouts are not always HTTPException
-            if index or isinstance(exc, TimeoutError):
+            if index or may_have_arrived(exc):
                 raise MaybeDelivered(f"message {index + 1} of {len(messages)} failed") from exc
             raise
 

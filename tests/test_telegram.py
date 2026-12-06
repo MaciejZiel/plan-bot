@@ -8,6 +8,7 @@ from typing import Any
 import aiohttp
 import pytest
 from aiohttp import web
+from aiohttp.abc import AbstractResolver, ResolveResult
 from aiohttp.test_utils import TestServer
 
 from plan_bot.adapters.telegram import TelegramAdapter, TelegramApi, TelegramError
@@ -366,4 +367,25 @@ async def test_a_timeout_is_reported_as_maybe_sent(
     fake.delay = 0
     with pytest.raises(TelegramError) as caught:
         await api.call("sendMessage", chat_id="1", text="hi")
+    assert not caught.value.timed_out
+
+
+class HungResolver(AbstractResolver):
+    """DNS that never answers, like a dead resolver or a black-holed connect."""
+
+    async def resolve(self, host: str, port: int = 0, family: int = 0) -> list[ResolveResult]:
+        await asyncio.sleep(30)
+        return []
+
+    async def close(self) -> None:
+        return None
+
+
+async def test_a_connect_that_never_finishes_is_not_maybe_sent() -> None:
+    # Nothing reached Telegram, so the caller may safely send again.
+    connector = aiohttp.TCPConnector(resolver=HungResolver())
+    async with aiohttp.ClientSession(connector=connector) as session:
+        api = TelegramApi(TOKEN, session, base_url="http://telegram.invalid")
+        with pytest.raises(TelegramError) as caught:
+            await api.call("sendMessage", http_timeout=0.4, chat_id="1", text="hi")
     assert not caught.value.timed_out

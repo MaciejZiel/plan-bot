@@ -14,6 +14,7 @@ from typing import Any
 
 import aiohttp
 
+from plan_bot.adapters import CONNECT_SECONDS, may_have_arrived
 from plan_bot.commands import COMMANDS, CommandRouter, Reply, parse_command, split_message
 from plan_bot.i18n import LANGS
 from plan_bot.repository import ChatRef
@@ -70,15 +71,18 @@ class TelegramApi:
             async with self._session.post(
                 self._url + method,
                 json={k: v for k, v in params.items() if v is not None},
-                timeout=aiohttp.ClientTimeout(total=http_timeout),
+                # With only ``total``, a hung connect ends in a bare TimeoutError that looks
+                # like a request the server may have seen; ``connect`` tells them apart.
+                timeout=aiohttp.ClientTimeout(
+                    total=http_timeout, connect=min(CONNECT_SECONDS, http_timeout / 2)
+                ),
             ) as response:
                 data = await response.json(content_type=None)
         except (aiohttp.ClientError, TimeoutError, ValueError) as exc:
             # Never include the exception text: aiohttp puts the URL (with the token) in it.
-            sent = isinstance(exc, TimeoutError) and not isinstance(
-                exc, aiohttp.ConnectionTimeoutError
-            )
-            raise TelegramError(f"{method} failed: {type(exc).__name__}", timed_out=sent) from None
+            raise TelegramError(
+                f"{method} failed: {type(exc).__name__}", timed_out=may_have_arrived(exc)
+            ) from None
         if not isinstance(data, dict) or not data.get("ok"):
             data = data if isinstance(data, dict) else {}
             retry = (data.get("parameters") or {}).get("retry_after")
