@@ -112,4 +112,6 @@ def test_env_example_only_lists_settings_the_bot_reads() -> None:
     assert "DISCORD_GUILD_ID" not in entries  # the old name, still read for existing setups
     # A relative SQLite path here would beat the Docker image's /data default.
     assert "DATABASE_URL" not in entries
+    # Same for the heartbeat: an empty value would switch off the image's health check.
+    assert "PLAN_BOT_HEARTBEAT_FILE" not in entries
     assert Settings.from_env(entries).database_url == DEFAULT_DATABASE_URL

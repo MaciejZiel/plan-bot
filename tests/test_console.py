@@ -86,5 +86,12 @@ def test_healthcheck_needs_a_heartbeat_file(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.delenv("PLAN_BOT_HEARTBEAT_FILE", raising=False)
-    assert main(["healthcheck"]) == 2
+    assert main(["healthcheck"]) == 1  # Docker reserves exit code 2
     assert "PLAN_BOT_HEARTBEAT_FILE" in capsys.readouterr().out
+
+
+def test_healthcheck_reports_a_config_error_as_unhealthy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("PLAN_BOT_TIMEZONE", "Nowhere/Land")
+    assert main(["healthcheck"]) == 1

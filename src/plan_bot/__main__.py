@@ -44,9 +44,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def healthcheck(settings: Settings) -> int:
+    """Exit status for Docker's HEALTHCHECK: 0 healthy, 1 not (2 is reserved there)."""
     if not settings.heartbeat_file:
         print("healthcheck: PLAN_BOT_HEARTBEAT_FILE is not set")
-        return 2
+        return 1
     try:
         age = time.time() - Path(settings.heartbeat_file).stat().st_mtime
     except FileNotFoundError:
@@ -64,7 +65,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         settings = Settings.from_env()
     except ConfigError as exc:
         print(f"configuration error: {exc}")
-        return 2
+        return 1 if args.command == "healthcheck" else 2
     command = args.command or "run"
     if command == "healthcheck":
         return healthcheck(settings)
