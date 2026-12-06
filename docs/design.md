@@ -72,8 +72,10 @@ the snapshot, so they keep working while the university server is down.
 - **Own asyncio scheduler instead of APScheduler.** All state (last refresh, sent reminders, last
   weekly summary) lives in the database, so one periodic tick is enough and restarts are
   harmless. A reminder is recorded (primary key: chat, occurrence, start) only after the platform
-  accepted it; failed sends are retried a bounded number of times, kept in memory. The reminder
-  pass reads the lessons and sent markers of all chats in two queries, not two per chat.
+  accepted it; failed sends are retried a bounded number of times, kept in memory. The two
+  reminder passes that can overlap (the tick's and the one after a refresh) skip what the other
+  is sending instead of waiting for each other. The pass reads lessons with one query per
+  distinct reminder lead time and the sent markers with one more, not two queries per chat.
 - **Defensive fetching.** Only `http(s)`/`webcal` links without credentials are accepted. The
   fetcher enforces a size cap and one timeout for the whole download (redirects included),
   follows at most five redirects (each hop re-validated), and refuses loopback, private,
@@ -114,8 +116,9 @@ temporary directory; nothing talks to Discord or Telegram.
   their localisation, embeds, buttons, DMs and mentions, closed DMs, deleted channels) and a
   Polish/English table test of the free-text matcher
 - delivery: a failed reminder is retried with back-off and stops after three tries, one platform
-  failing does not repeat the other, a message cut short is not resent, and the reminder pass
-  runs the same number of queries for one chat as for twenty
+  failing does not repeat the other, a message cut short or timed out is not resent, a failed
+  database write does not resend, overlapping passes do not wait for each other or send twice,
+  and the reminder pass runs the same number of queries for one chat as for twenty
 - races: per-chat ordering under random delays, one busy chat versus the shared slots, and
   background jobs meeting `/forget` or a feed switch half-way
 - hostile feeds (sub-daily and impossible rules, too many lessons) and SSRF address forms

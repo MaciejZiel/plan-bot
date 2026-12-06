@@ -31,7 +31,8 @@ async def test_multi_notifier_routes_by_platform() -> None:
     telegram = FakeAdapter("telegram")
     notifier.register(telegram)
     await notifier.send(ChatRef("telegram", "1"), "hi")
-    await notifier.send(ChatRef("discord", "2"), "dropped")
+    with pytest.raises(RuntimeError, match="no adapter running for discord"):
+        await notifier.send(ChatRef("discord", "2"), "not delivered")
     assert telegram.sent == [(ChatRef("telegram", "1"), "hi")]
 
 

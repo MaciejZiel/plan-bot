@@ -59,7 +59,8 @@ class Scheduler:
                     now,
                     [
                         ("refresh", self.service.refresh_due),
-                        ("reminders-after-refresh", self.service.send_due_reminders),
+                        # A refresh can take minutes; remind as of when it ended.
+                        ("reminders-after-refresh", self._reminders_now),
                     ],
                 )
             )
@@ -70,6 +71,9 @@ class Scheduler:
                 self.heartbeat.touch()
             except OSError:
                 log.warning("cannot touch the heartbeat file %s", self.heartbeat)
+
+    async def _reminders_now(self, _started: datetime) -> int:
+        return await self.service.send_due_reminders(self.clock())
 
     async def wait_for_refresh(self) -> None:
         """Wait until the background refresh started by the last tick (if any) is done."""

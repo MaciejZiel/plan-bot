@@ -35,8 +35,8 @@ from plan_bot.i18n import DEFAULT_LANG, LANG_NAMES, LANGS, lang_for_locale, tr
 from plan_bot.repository import ChatRef
 from plan_bot.service import (
     ChatUnavailable,
+    MaybeDelivered,
     NotificationsBlocked,
-    PartiallyDelivered,
     UserError,
 )
 from plan_bot.views import View
@@ -595,7 +595,8 @@ class DiscordAdapter:
 
         Raises :class:`ChatUnavailable` when the channel or user is gone,
         :class:`NotificationsBlocked` when a user does not accept DMs from the bot and
-        :class:`PartiallyDelivered` when a long text failed after its first message.
+        :class:`MaybeDelivered` when the message may already be there (a long text failed
+        after its first message, or Discord did not answer in time).
         """
         kind, ident = parse_target(chat)
         target = await self._target(kind, ident)
@@ -620,8 +621,8 @@ class DiscordAdapter:
                 raise NotificationsBlocked(f"user {ident} does not accept DMs") from None
             raise ChatUnavailable(f"no permission to post in channel {ident}") from None
         except Exception as exc:  # outages and timeouts are not always HTTPException
-            if index:
-                raise PartiallyDelivered(f"{index} of {len(messages)} messages sent") from exc
+            if index or isinstance(exc, TimeoutError):
+                raise MaybeDelivered(f"message {index + 1} of {len(messages)} failed") from exc
             raise
 
     # --------------------------------------------------------------- lifecycle

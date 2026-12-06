@@ -41,8 +41,8 @@ class MultiNotifier:
     async def send(self, chat: ChatRef, text: str, view: View | None = None) -> None:
         adapter = self.adapters.get(chat.platform)
         if adapter is None:
-            log.warning("no adapter running for %s, message dropped", chat.platform)
-            return
+            # A failure, not a silent drop: the push is retried and not recorded as sent.
+            raise RuntimeError(f"no adapter running for {chat.platform}")
         if view is not None and getattr(adapter, "supports_views", False):
             await adapter.send(chat, text, view)  # type: ignore[call-arg]
         else:

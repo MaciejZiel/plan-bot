@@ -145,15 +145,17 @@ class Repository:
             return [_to_lesson(row) for row in (await session.scalars(stmt)).all()]
 
     async def lessons_by_subscription(
-        self, *, after: datetime, until: datetime
+        self, *, after: datetime, until: datetime, reminder_minutes: int | None = None
     ) -> dict[int, list[Lesson]]:
-        """Lessons of every chat starting in ``(after, until]``, in one query."""
+        """Lessons starting in ``(after, until]`` of every chat (or every chat with that
+        ``reminder_minutes``), in one query."""
         async with self._sessions() as session:
-            stmt = (
-                select(LessonRow)
-                .where(LessonRow.start > after, LessonRow.start <= until)
-                .order_by(LessonRow.start, LessonRow.summary)
-            )
+            stmt = select(LessonRow).where(LessonRow.start > after, LessonRow.start <= until)
+            if reminder_minutes is not None:
+                stmt = stmt.join(Subscription).where(
+                    Subscription.reminder_minutes == reminder_minutes
+                )
+            stmt = stmt.order_by(LessonRow.start, LessonRow.summary)
             found: dict[int, list[Lesson]] = {}
             for row in (await session.scalars(stmt)).all():
                 found.setdefault(row.subscription_id, []).append(_to_lesson(row))

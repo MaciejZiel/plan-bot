@@ -11,10 +11,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   day still showed up and got reminders. It now removes every occurrence on that local date.
 - A reminder, weekly summary or re-upload notice was marked as sent before it was sent, so a
   Discord or Telegram error lost it. It is now recorded after delivery and a failed one is tried
-  again on later ticks (three tries, 30 s and 60 s apart). A long message that fails after its
-  first part counts as delivered, so nobody gets the same start twice.
-- The reminder pass ran two queries per chat every 30 s; it now runs one for all lessons and one
-  for all sent markers.
+  again on later ticks (three tries, 30 s and 60 s apart). A message that may already be in the
+  chat (a long one that failed after its first part, or a send that timed out) counts as
+  delivered, so nobody gets the same reminder twice. A push for a platform whose adapter is not
+  running is now a failure instead of a silent drop recorded as sent.
+- A re-upload notice to a Discord user with closed DMs was retried on every tick, one 403 from
+  Discord every 30 s per user. It is now recorded once pushes are switched off; the warning line
+  in timetable replies stays.
+- The reminder pass ran two queries per chat every 30 s; it now runs one per distinct reminder
+  lead time and one for the sent markers.
 
 ### Changed
 - `.env.example` no longer sets `DATABASE_URL` (a relative SQLite path there overrode the Docker

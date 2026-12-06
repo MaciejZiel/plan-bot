@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -11,6 +12,7 @@ from typing import Any
 import discord
 import pytest
 from sqlalchemy import event
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from plan_bot.adapters.discord import DiscordAdapter, user_chat
@@ -19,9 +21,14 @@ from plan_bot.commands import CommandRouter
 from plan_bot.config import Settings
 from plan_bot.repository import ChatRef, Repository
 from plan_bot.runner import MultiNotifier
-from plan_bot.service import MAX_DELIVERY_ATTEMPTS, BotService, PartiallyDelivered
+from plan_bot.service import (
+    MAX_DELIVERY_ATTEMPTS,
+    BotService,
+    MaybeDelivered,
+    NotificationsBlocked,
+)
 from plan_bot.views import View
-from tests.conftest import FakeClock, FakeFeeds, warsaw
+from tests.conftest import FakeClock, FakeFeeds, fixture_bytes, warsaw
 
 CHAT = ChatRef("telegram", "100")
 # The demo lecture starts at 08:30; the 15-minute reminder is due from 08:15.
@@ -109,7 +116,7 @@ async def test_a_partly_delivered_message_is_not_sent_again(
 
     async def half(chat: ChatRef, text: str, view: View | None = None) -> None:
         attempts.append(text)
-        raise PartiallyDelivered("2 of 3 parts sent")
+        raise MaybeDelivered("2 of 3 parts sent")
 
     service = make_service(repo, settings, SimpleNamespace(send=half))
     await lecture_only(service)
@@ -215,7 +222,7 @@ async def test_a_telegram_message_cut_short_counts_as_delivered(
     service, telegram, _ = transports
     adapter = service.notifier.adapters["telegram"]  # type: ignore[attr-defined]
     telegram.errors = [None, telegram_outage()]
-    with pytest.raises(PartiallyDelivered):
+    with pytest.raises(MaybeDelivered):
         await adapter.send(CHAT, "x" * 5000)  # two parts; the second one fails
     assert len(telegram.sent) == 1
 
@@ -226,7 +233,7 @@ async def test_a_discord_message_cut_short_counts_as_delivered(
     service, _, dm = transports
     adapter = service.notifier.adapters["discord"]  # type: ignore[attr-defined]
     dm.errors = [None, discord_outage()]
-    with pytest.raises(PartiallyDelivered):
+    with pytest.raises(MaybeDelivered):
         await adapter.send(user_chat(7), "x" * 5000)
     assert len(dm.sent) == 1
 
@@ -262,3 +269,114 @@ async def test_reminder_tick_queries_do_not_grow_with_chats(
     for n in range(2, 22):
         await service.set_feed(ChatRef("telegram", str(n)), "demo")
     assert await queries_per_tick() == one_chat <= 3
+
+
+async def test_a_reupload_notice_to_closed_dms_is_not_retried_every_tick(
+    repo: Repository, settings: Settings
+) -> None:
+    attempts: list[str] = []
+
+    async def closed(chat: ChatRef, text: str, view: View | None = None) -> None:
+        attempts.append(text)
+        raise NotificationsBlocked("DMs are closed")
+
+    service = make_service(repo, settings, SimpleNamespace(send=closed))
+    chat = user_chat(9)
+    data = fixture_bytes("edits_before.ics")
+
+    async def read() -> bytes:
+        return data
+
+    await service.upload_feed(chat, "plan.ics", "text/calendar", len(data), read)
+    await repo.update(chat, parser_version=0)
+    for tick in range(3):
+        await service.send_reupload_notices(DUE + timedelta(seconds=30 * tick))
+    assert len(attempts) == 1
+    sub = await repo.get(chat)
+    assert sub is not None  # the timetable stays; only pushes are off
+
+
+async def test_a_timed_out_send_is_not_repeated(
+    transports: tuple[BotService, FakeTelegramApi, FakeDiscordUser],
+) -> None:
+    # The platform may have accepted the message before the answer timed out.
+    service, telegram, dm = transports
+    await lecture_only(service, CHAT)
+    await lecture_only(service, user_chat(7))
+    telegram.errors = [TelegramError("sendMessage timed out", timed_out=True)]
+    dm.errors = [TimeoutError()]
+    assert await service.send_due_reminders(DUE) == 2
+    assert await service.send_due_reminders(DUE + timedelta(seconds=30)) == 0
+    assert (len(telegram.sent), len(dm.sent)) == (0, 0)
+
+
+async def test_a_slow_send_does_not_hold_up_a_parallel_pass(
+    repo: Repository, settings: Settings
+) -> None:
+    release = asyncio.Event()
+    delivered: list[ChatRef] = []
+
+    async def send(chat: ChatRef, text: str, view: View | None = None) -> None:
+        if chat == CHAT:
+            await release.wait()
+        delivered.append(chat)
+
+    service = make_service(repo, settings, SimpleNamespace(send=send))
+    other = ChatRef("telegram", "200")
+    await lecture_only(service, CHAT)
+    await lecture_only(service, other)
+    first = asyncio.create_task(service.send_due_reminders(DUE))
+    await asyncio.sleep(0)  # the first pass is now stuck sending to CHAT
+    assert await asyncio.wait_for(service.send_due_reminders(DUE), timeout=2) == 1
+    release.set()
+    assert await first == 1
+    assert sorted(delivered, key=str) == [CHAT, other]
+
+
+async def test_a_failed_database_write_neither_stops_the_pass_nor_resends(
+    repo: Repository, settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    notifier = FlakyNotifier()
+    service = make_service(repo, settings, notifier)
+    await lecture_only(service, CHAT)
+    await lecture_only(service, ChatRef("telegram", "200"))
+    real = repo.mark_reminded
+    calls = 0
+
+    async def flaky_mark(subscription_id: int, key: str, start: datetime) -> bool:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise OperationalError("INSERT", {}, Exception("database is locked"))
+        return await real(subscription_id, key, start)
+
+    monkeypatch.setattr(repo, "mark_reminded", flaky_mark)
+    assert await service.send_due_reminders(DUE) == 2
+    assert await service.send_due_reminders(DUE + timedelta(seconds=30)) == 0
+    assert len(notifier.delivered) == 2
+
+
+async def test_no_adapter_for_the_platform_is_not_a_delivery(
+    repo: Repository, settings: Settings
+) -> None:
+    service = make_service(repo, settings, MultiNotifier())  # nothing registered
+    await lecture_only(service)
+    assert await service.send_due_reminders(DUE) == 0
+    assert await repo.sent_reminders(after=DUE, until=DUE + timedelta(hours=1)) == set()
+
+
+async def test_query_count_follows_distinct_reminder_settings_not_chats(
+    repo: Repository, settings: Settings, statements: list[str]
+) -> None:
+    service = make_service(repo, settings, FlakyNotifier())
+    quiet = warsaw(2026, 10, 12, 6, 0)
+    await service.set_feed(ChatRef("telegram", "1"), "demo")
+    await service.set_reminder(ChatRef("telegram", "1"), "1440")
+    for n in range(2, 12):
+        await service.set_feed(ChatRef("telegram", str(n)), "demo")
+    statements.clear()
+    await service.send_due_reminders(quiet)
+    # The chats on 15 minutes do not load a day of lessons because one chat asked for 1440.
+    lesson_queries = [s for s in statements if "FROM lessons" in s]
+    assert len(lesson_queries) == 2
+    assert all("subscriptions.reminder_minutes" in s for s in lesson_queries)

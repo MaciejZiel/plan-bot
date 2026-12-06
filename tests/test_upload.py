@@ -320,7 +320,7 @@ async def test_a_stale_upload_gets_one_notice_and_a_warning_on_every_view(
         assert "Warning" not in await call(CHAT)
 
 
-async def test_the_stale_notice_is_polish_when_the_chat_is_and_retried_if_undelivered(
+async def test_the_stale_notice_is_polish_when_the_chat_is(
     service: BotService,
     repo: Repository,
     clock: FakeClock,
@@ -329,8 +329,19 @@ async def test_the_stale_notice_is_polish_when_the_chat_is_and_retried_if_undeli
     await repo.update(CHAT, language="pl")
     await upload(service, BEFORE)
     await repo.update(CHAT, parser_version=0)
+    assert await service.send_reupload_notices(clock.now) == 1
+    assert "Wgraj plik .ics ponownie" in notifier.texts()[0]
 
-    # A closed DM disables pushes and sends nothing, so nothing is marked as told.
+
+async def test_closed_dms_get_the_stale_warning_in_replies_instead(
+    service: BotService, repo: Repository, clock: FakeClock
+) -> None:
+    await repo.update(CHAT, language="pl")
+    await upload(service, BEFORE)
+    await repo.update(CHAT, parser_version=0)
+
+    # A closed DM disables pushes. The notice is not retried (every try would be another
+    # 403 from Discord), and the timetable replies keep warning about the stale times.
     class Blocked:
         async def send(self, *_: object, **__: object) -> None:
             raise NotificationsBlocked
@@ -339,12 +350,8 @@ async def test_the_stale_notice_is_polish_when_the_chat_is_and_retried_if_undeli
     assert await service.send_reupload_notices(clock.now) == 0
     sub = await repo.get(CHAT)
     assert sub is not None
-    assert sub.reupload_notified == 0
+    assert sub.reupload_notified == PARSER_VERSION
     assert "Uwaga: te godziny" in await service.today(CHAT)
-
-    service.notifier = notifier
-    assert await service.send_reupload_notices(clock.now) == 1
-    assert "Wgraj plik .ics ponownie" in notifier.texts()[0]
 
 
 async def test_link_subscriptions_never_get_the_upload_notice(

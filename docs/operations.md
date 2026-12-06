@@ -68,11 +68,15 @@ Docker, install the extra with `uv sync --extra postgres`. Migrations run on sta
 - **A message that cannot be sent.** A reminder, weekly summary or re-upload notice is recorded
   as sent only after Discord or Telegram accepted it. If the send fails, it is tried again on a
   later tick, 30 s and then 60 s later, three tries in all; after that it is dropped with a
-  warning in the log. A long message that fails after its first part is not sent again, so
-  nobody gets the same start twice. Change alerts are not retried: a failed one is lost.
+  warning in the log. When the message may already be in the chat (a long message failed after
+  its first part, or the platform did not answer in time) it counts as sent: a rare lost
+  reminder is better than the same one three times. A user with closed DMs is not retried at
+  all, and a chat whose platform is not running (its token unset) gets failures, not silent
+  drops. Change alerts are not retried: a failed one is lost.
 - **Restarts.** Chats, settings, snapshots and the sent markers are in the database, so a restart
-  does not repeat a reminder that was delivered. The exception is a crash in the moment between
-  delivering a reminder and recording it; that one reminder can arrive twice. Reminders are
+  does not repeat a reminder that was delivered. The exception is a crash, or a failed database
+  write followed by a restart, between delivering a reminder and recording it; that one
+  reminder can arrive twice. Reminders are
   matched against UTC instants, and series that carry a timezone are expanded in that timezone,
   so they stay right across DST switches.
 - **Blocked bot.** When Telegram reports that a user blocked the bot, that chat's data is deleted.

@@ -91,8 +91,9 @@ and the repository ships only a fictional sample timetable.
   feed per chat.
 - Group filters rely on `CATEGORIES` or the group name in the title or description.
 - A reminder, summary or notice that fails to send is tried three times and then dropped; a failed
-  change alert is not retried at all. A crash between delivering a reminder and recording it can
-  send that one reminder twice.
+  change alert is not retried at all. A send that timed out counts as delivered, so if it never
+  arrived, that reminder is lost. A crash between delivering a reminder and recording it can send
+  that one reminder twice.
 - Bumping the parser version (see above) also swallows a real change that arrives in the same
   refresh.
 - The Discord adapter is tested against fakes of the discord.py objects. Only the public

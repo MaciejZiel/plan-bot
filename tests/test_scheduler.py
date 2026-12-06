@@ -161,3 +161,25 @@ async def test_a_failing_tick_leaves_the_heartbeat_alone(
     await scheduler.tick()
     await scheduler.wait_for_refresh()
     assert not heartbeat.exists()
+
+
+async def test_reminders_after_a_refresh_use_the_time_the_refresh_ended(
+    service: BotService, clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started = clock.now
+    seen: list[datetime] = []
+
+    async def slow_refresh(now: datetime) -> int:
+        clock.now = started + timedelta(minutes=5)
+        return 0
+
+    async def reminders(now: datetime) -> int:
+        seen.append(now)
+        return 0
+
+    monkeypatch.setattr(service, "refresh_due", slow_refresh)
+    monkeypatch.setattr(service, "send_due_reminders", reminders)
+    scheduler = Scheduler(service, clock=clock)
+    await scheduler.tick()
+    await scheduler.wait_for_refresh()
+    assert seen[-1] == started + timedelta(minutes=5)
