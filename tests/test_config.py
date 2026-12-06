@@ -114,4 +114,5 @@ def test_env_example_only_lists_settings_the_bot_reads() -> None:
     assert "DATABASE_URL" not in entries
     # Same for the heartbeat: an empty value would switch off the image's health check.
     assert "PLAN_BOT_HEARTBEAT_FILE" not in entries
-    assert Settings.from_env(entries).database_url == DEFAULT_DATABASE_URL
+    # The file documents the defaults: copying it unchanged must not change behaviour.
+    assert Settings.from_env(entries) == Settings.from_env({})
