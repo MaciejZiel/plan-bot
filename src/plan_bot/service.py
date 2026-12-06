@@ -216,7 +216,8 @@ class BotService:
         # feed refresh). A reminder one pass is sending is skipped by the other, and one this
         # process delivered is never sent again, even if recording it in the database failed.
         self._sending: set[tuple[int, str, datetime]] = set()
-        self._delivered: set[tuple[int, str, datetime]] = set()
+        #: push key -> when it was delivered; also covers summaries and notices.
+        self._delivered: dict[Hashable, datetime] = {}
         # Expanding a feed is CPU-bound: do it in a worker thread so the event loop
         # keeps answering other chats, and one at a time so feeds cannot pile up.
         self._expanding = asyncio.Lock()
@@ -633,21 +634,22 @@ class BotService:
                 try:
                     outcome = await self._push(ident, sub, render_text(view), now, view)
                     if outcome in SETTLED:
-                        self._delivered.add(ident)
+                        self._delivered[ident] = now
                 finally:
                     self._sending.discard(ident)
                 if outcome in SETTLED:
-                    await self._record_reminder(sub, ident)
+                    await self._record(sub, self.repo.mark_reminded(*ident))
                 if outcome is not Delivery.SENT:
                     break  # the chat is gone or unreachable now: its other reminders wait
                 sent += 1
         return sent
 
-    async def _record_reminder(self, sub: Subscription, ident: tuple[int, str, datetime]) -> None:
+    async def _record(self, sub: Subscription, write: Awaitable[object]) -> None:
+        """Store that a push went out; a failure is logged, ``_delivered`` stops a repeat."""
         try:
-            await self.repo.mark_reminded(*ident)
-        except SQLAlchemyError:  # delivered all the same; ``_delivered`` stops a repeat
-            log.exception("could not record a sent reminder", extra={"chat": self._chat_tag(sub)})
+            await write
+        except SQLAlchemyError:
+            log.exception("could not record a sent message", extra={"chat": self._chat_tag(sub)})
 
     def _due_reminders(
         self, sub: Subscription, lessons: list[Lesson], now: datetime
@@ -679,7 +681,7 @@ class BotService:
             ident = ("weekly", sub.id, key)
             if not sub.weekly_summary or sub.last_weekly_key == key:
                 continue
-            if not self.retries.ready(ident, now):
+            if ident in self._delivered or not self.retries.ready(ident, now):
                 continue
             lessons = await self.repo.lessons(sub.id)
             days = week_of(lessons, monday, self.tz, self._filter(sub))
@@ -687,7 +689,9 @@ class BotService:
             summary = WeekView(title, days, sub.language, self.tz, now)
             outcome = await self._push(ident, sub, render_text(summary), now, summary)
             if outcome in SETTLED:
-                await self.repo.update(ChatRef(sub.platform, sub.chat_id), last_weekly_key=key)
+                self._delivered[ident] = now
+                chat = ChatRef(sub.platform, sub.chat_id)
+                await self._record(sub, self.repo.update(chat, last_weekly_key=key))
             sent += outcome is Delivery.SENT
         return sent
 
@@ -702,19 +706,20 @@ class BotService:
             if not self._stale_upload(sub) or sub.reupload_notified >= PARSER_VERSION:
                 continue
             ident = ("reupload", sub.id, PARSER_VERSION)
-            if not self.retries.ready(ident, now):
+            if ident in self._delivered or not self.retries.ready(ident, now):
                 continue
             outcome = await self._push(ident, sub, tr(sub.language, "upload_stale_notice"), now)
             if outcome in SETTLED:
-                await self.repo.update(
-                    ChatRef(sub.platform, sub.chat_id), reupload_notified=PARSER_VERSION
-                )
+                self._delivered[ident] = now
+                chat = ChatRef(sub.platform, sub.chat_id)
+                await self._record(sub, self.repo.update(chat, reupload_notified=PARSER_VERSION))
             sent += outcome is Delivery.SENT
         return sent
 
     async def prune(self, now: datetime) -> int:
         self.retries.prune(now - timedelta(days=1))
-        self._delivered = {i for i in self._delivered if i[2] >= now - timedelta(days=1)}
+        cutoff = now - timedelta(days=8)  # longer than a weekly summary stays due
+        self._delivered = {k: at for k, at in self._delivered.items() if at >= cutoff}
         return await self.repo.prune_reminders(now - timedelta(days=2))
 
     # ------------------------------------------------------------------ helpers

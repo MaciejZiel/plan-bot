@@ -393,3 +393,35 @@ async def test_a_discord_connect_timeout_is_retried(
     assert await service.send_due_reminders(DUE + timedelta(seconds=30)) == 1
     assert len(dm.sent) == 1
 
+
+@pytest.mark.parametrize("field", ["last_weekly_key", "reupload_notified"])
+async def test_summaries_and_notices_are_not_resent_when_recording_fails(
+    repo: Repository, settings: Settings, monkeypatch: pytest.MonkeyPatch, field: str
+) -> None:
+    notifier = FlakyNotifier()
+    service = make_service(repo, settings, notifier)
+    chat = ChatRef("telegram", "300")
+    data = fixture_bytes("edits_before.ics")
+
+    async def read() -> bytes:
+        return data
+
+    await service.upload_feed(chat, "plan.ics", "text/calendar", len(data), read)
+    await repo.update(chat, parser_version=0)
+    real = repo.update
+
+    async def read_only_disk(target: ChatRef, **fields: Any) -> Any:
+        if field in fields:
+            raise OperationalError("UPDATE", {}, Exception("attempt to write a readonly database"))
+        return await real(target, **fields)
+
+    monkeypatch.setattr(repo, "update", read_only_disk)
+    send = (
+        service.send_weekly_summaries
+        if field == "last_weekly_key"
+        else service.send_reupload_notices
+    )
+    sunday = warsaw(2026, 10, 18, 18, 5)
+    for tick in range(4):
+        await send(sunday + timedelta(seconds=30 * tick))
+    assert len(notifier.delivered) == 1
