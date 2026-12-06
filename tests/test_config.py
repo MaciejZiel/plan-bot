@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from plan_bot.config import DEFAULT_DATABASE_URL, ConfigError, Settings
@@ -96,3 +98,18 @@ def test_discord_dev_guild_prefers_the_new_name() -> None:
     both = {"DISCORD_GUILD_ID": "5", "DISCORD_DEV_GUILD_ID": "7"}
     assert Settings.from_env(both).discord_guild_id == 7
     assert Settings.from_env({}).discord_guild_id is None
+
+
+def test_env_example_only_lists_settings_the_bot_reads() -> None:
+    root = Path(__file__).parents[1]
+    entries = dict(
+        line.split("=", 1)
+        for line in (root / ".env.example").read_text().splitlines()
+        if line and not line.startswith("#")
+    )
+    source = (root / "src" / "plan_bot" / "config.py").read_text()
+    assert [key for key in entries if f'"{key}"' not in source] == []
+    assert "DISCORD_GUILD_ID" not in entries  # the old name, still read for existing setups
+    # A relative SQLite path here would beat the Docker image's /data default.
+    assert "DATABASE_URL" not in entries
+    assert Settings.from_env(entries).database_url == DEFAULT_DATABASE_URL
