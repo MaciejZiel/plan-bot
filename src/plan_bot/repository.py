@@ -144,6 +144,31 @@ class Repository:
             stmt = stmt.order_by(LessonRow.start, LessonRow.summary)
             return [_to_lesson(row) for row in (await session.scalars(stmt)).all()]
 
+    async def lessons_by_subscription(
+        self, *, after: datetime, until: datetime
+    ) -> dict[int, list[Lesson]]:
+        """Lessons of every chat starting in ``(after, until]``, in one query."""
+        async with self._sessions() as session:
+            stmt = (
+                select(LessonRow)
+                .where(LessonRow.start > after, LessonRow.start <= until)
+                .order_by(LessonRow.start, LessonRow.summary)
+            )
+            found: dict[int, list[Lesson]] = {}
+            for row in (await session.scalars(stmt)).all():
+                found.setdefault(row.subscription_id, []).append(_to_lesson(row))
+            return found
+
+    async def sent_reminders(
+        self, *, after: datetime, until: datetime
+    ) -> set[tuple[int, str, datetime]]:
+        """``(subscription id, key, start)`` of reminders sent for classes in ``(after, until]``."""
+        async with self._sessions() as session:
+            stmt = select(SentReminder).where(
+                SentReminder.start > after, SentReminder.start <= until
+            )
+            return {(r.subscription_id, r.key, r.start) for r in (await session.scalars(stmt))}
+
     async def replace_lessons(
         self,
         subscription_id: int,
@@ -188,7 +213,7 @@ class Repository:
             return sub.error_count
 
     async def mark_reminded(self, subscription_id: int, key: str, start: datetime) -> bool:
-        """Record a reminder; ``False`` if it had already been sent."""
+        """Record a delivered reminder; ``False`` if it was already recorded."""
         async with self._sessions() as session:
             session.add(SentReminder(subscription_id=subscription_id, key=key, start=start))
             try:

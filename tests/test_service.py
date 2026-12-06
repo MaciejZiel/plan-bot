@@ -269,7 +269,8 @@ async def test_notifier_failures_are_contained(
 ) -> None:
     await service.set_feed(CHAT, "demo")
     notifier.fail = True
-    assert await service.send_due_reminders(warsaw(2026, 10, 12, 8, 20)) == 1
+    # Nothing delivered, nothing raised; the reminder stays due (see test_delivery.py).
+    assert await service.send_due_reminders(warsaw(2026, 10, 12, 8, 20)) == 0
 
 
 async def test_default_notifier_drops_messages(repo: Repository, settings: object) -> None:
@@ -473,7 +474,7 @@ async def test_blocked_dms_switch_pushes_off_but_keep_the_timetable(
 
     service.notifier.send = closed  # type: ignore[method-assign]
     clock.now = warsaw(2026, 10, 12, 8, 20)
-    assert await service.send_due_reminders(clock.now) == 1
+    assert await service.send_due_reminders(clock.now) == 0
     sub = await repo.get(CHAT)
     assert sub is not None
     assert sub.ics_url == "demo"

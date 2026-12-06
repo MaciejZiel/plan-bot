@@ -17,7 +17,7 @@ import aiohttp
 from plan_bot.commands import COMMANDS, CommandRouter, Reply, parse_command, split_message
 from plan_bot.i18n import LANGS
 from plan_bot.repository import ChatRef
-from plan_bot.service import ChatUnavailable
+from plan_bot.service import ChatUnavailable, PartiallyDelivered
 
 log = logging.getLogger(__name__)
 
@@ -149,6 +149,8 @@ class TelegramAdapter:
             except TelegramError as exc:
                 if exc.chat_gone:
                     raise ChatUnavailable(str(exc)) from None
+                if index:
+                    raise PartiallyDelivered(f"{index} of {len(parts)} parts sent") from exc
                 raise
 
     async def _send_part(self, chat: ChatRef, part: str, markup: dict[str, Any] | None) -> None:

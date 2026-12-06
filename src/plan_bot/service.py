@@ -13,8 +13,9 @@ import hmac
 import logging
 import time
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Hashable
 from datetime import UTC, datetime, timedelta
+from enum import Enum
 from typing import Protocol
 
 from plan_bot.config import Settings
@@ -54,6 +55,10 @@ MAX_REMINDER_MINUTES = 24 * 60
 #: A "class started" reminder is only sent this long after the start (a restart must
 #: not replay the whole morning).
 START_REMINDER_GRACE = timedelta(minutes=3)
+#: Tries for one push (reminder, weekly summary, notice) that fails for a transient reason.
+MAX_DELIVERY_ATTEMPTS = 3
+#: Wait before the second try; it doubles before each further one.
+RETRY_DELAY = timedelta(seconds=30)
 #: Content types a browser or Discord may report for an exported ``.ics`` file.
 UPLOAD_CONTENT_TYPES = frozenset(
     {
@@ -94,6 +99,63 @@ class NotificationsBlocked(Exception):
 
     Example: a Discord user closed their DMs. The timetable stays; pushes are switched off.
     """
+
+
+class PartiallyDelivered(Exception):
+    """Raised by a notifier when part of a split message reached the chat before a failure.
+
+    Sending it again would repeat what the user already got, so it counts as delivered.
+    """
+
+
+class Delivery(Enum):
+    SENT = "sent"
+    #: Not delivered, for a reason that may go away (network, platform outage); try later.
+    FAILED = "failed"
+    #: Failed on every try; recorded as done so that it stops.
+    GAVE_UP = "gave up"
+    #: The chat is gone or cannot be messaged any more.
+    GONE = "gone"
+
+
+#: Outcomes after which a push is recorded and not tried again.
+SETTLED = frozenset({Delivery.SENT, Delivery.GAVE_UP})
+
+
+class Retries:
+    """Bounded retries with backoff for pushes that failed, keyed by what was being sent.
+
+    Kept in memory: after a restart a failed push gets a fresh set of tries, which is fine
+    because a reminder is only due for a few minutes anyway.
+    """
+
+    def __init__(
+        self, attempts: int = MAX_DELIVERY_ATTEMPTS, delay: timedelta = RETRY_DELAY
+    ) -> None:
+        self.attempts = attempts
+        self.delay = delay
+        #: key -> (failed tries so far, earliest time for the next one)
+        self._failed: dict[Hashable, tuple[int, datetime]] = {}
+
+    def ready(self, key: Hashable, now: datetime) -> bool:
+        state = self._failed.get(key)
+        return state is None or now >= state[1]
+
+    def failed(self, key: Hashable, now: datetime) -> bool:
+        """Record a failed try; ``True`` when that was the last one."""
+        tries = self._failed.get(key, (0, now))[0] + 1
+        if tries >= self.attempts:
+            del self._failed[key]
+            return True
+        self._failed[key] = (tries, now + self.delay * 2 ** (tries - 1))
+        return False
+
+    def succeeded(self, key: Hashable) -> None:
+        self._failed.pop(key, None)
+
+    def prune(self, before: datetime) -> None:
+        for key in [k for k, (_, at) in self._failed.items() if at < before]:
+            del self._failed[key]
 
 
 class FeedSource(Protocol):
@@ -144,6 +206,10 @@ class BotService:
         self.tz = settings.timezone
         self.clock = clock
         self.notifier: Notifier = notifier or NullNotifier()
+        self.retries = Retries()
+        # The scheduler can run two reminder passes at once (its tick and the one after a
+        # feed refresh); one at a time, so a reminder is never picked up by both.
+        self._reminding = asyncio.Lock()
         # Expanding a feed is CPU-bound: do it in a worker thread so the event loop
         # keeps answering other chats, and one at a time so feeds cannot pile up.
         self._expanding = asyncio.Lock()
@@ -519,29 +585,55 @@ class BotService:
         return changes
 
     async def send_due_reminders(self, now: datetime) -> int:
-        """Send the reminder before each class and the one when it starts, once each."""
-        sent = 0
-        for sub in await self.repo.subscriptions_with_feed():
-            due: list[tuple[str, Lesson, bool]] = []
-            if sub.reminder_minutes:
-                horizon = now + timedelta(minutes=sub.reminder_minutes)
-                lessons = await self.repo.lessons(sub.id, start=now, end=horizon)
-                for lesson in starting_between(lessons, now, horizon, self._filter(sub)):
-                    due.append((lesson.key, lesson, False))
-            if sub.remind_on_start:
-                since = now - START_REMINDER_GRACE
-                lessons = await self.repo.lessons(sub.id, start=since, end=now)
-                for lesson in starting_between(lessons, since, now, self._filter(sub)):
-                    # A separate key, so the reminder before the class is not this one.
-                    due.append((f"{lesson.key[:500]}#start", lesson, True))
-            for key, lesson, at_start in due:
-                if not await self.repo.mark_reminded(sub.id, key, lesson.start):
-                    continue
-                view = ReminderView(lesson, sub.language, self.tz, now, at_start=at_start)
-                sent += 1
-                if not await self._notify(sub, render_text(view), view):
-                    break  # the chat is gone or cannot be messaged: nothing more to send
-        return sent
+        """Send the reminder before each class and the one when it starts, once each.
+
+        A reminder is recorded only once it was delivered; a failed one is tried again on
+        later ticks (see :class:`Retries`) while the class is still ahead.
+        """
+        async with self._reminding:
+            subs = [
+                s
+                for s in await self.repo.subscriptions_with_feed()
+                if s.reminder_minutes or s.remind_on_start
+            ]
+            if not subs:
+                return 0
+            since = now - START_REMINDER_GRACE
+            until = now + timedelta(minutes=max(s.reminder_minutes for s in subs))
+            upcoming = await self.repo.lessons_by_subscription(after=since, until=until)
+            due = {sub.id: self._due_reminders(sub, upcoming.get(sub.id, []), now) for sub in subs}
+            if not any(due.values()):
+                return 0
+            done = await self.repo.sent_reminders(after=since, until=until)
+            sent = 0
+            for sub in subs:
+                for key, lesson, at_start in due[sub.id]:
+                    ident = (sub.id, key, lesson.start)
+                    if ident in done or not self.retries.ready(ident, now):
+                        continue
+                    view = ReminderView(lesson, sub.language, self.tz, now, at_start=at_start)
+                    outcome = await self._push(ident, sub, render_text(view), now, view)
+                    if outcome in SETTLED:
+                        await self.repo.mark_reminded(*ident)
+                    if outcome is not Delivery.SENT:
+                        break  # the chat is gone or unreachable now: its other reminders wait
+                    sent += 1
+            return sent
+
+    def _due_reminders(
+        self, sub: Subscription, lessons: list[Lesson], now: datetime
+    ) -> list[tuple[str, Lesson, bool]]:
+        due: list[tuple[str, Lesson, bool]] = []
+        if sub.reminder_minutes:
+            horizon = now + timedelta(minutes=sub.reminder_minutes)
+            for lesson in starting_between(lessons, now, horizon, self._filter(sub)):
+                due.append((lesson.key, lesson, False))
+        if sub.remind_on_start:
+            since = now - START_REMINDER_GRACE
+            for lesson in starting_between(lessons, since, now, self._filter(sub)):
+                # A separate key, so the reminder before the class is not this one.
+                due.append((f"{lesson.key[:500]}#start", lesson, True))
+        return due
 
     async def send_weekly_summaries(self, now: datetime) -> int:
         local = now.astimezone(self.tz)
@@ -555,15 +647,19 @@ class BotService:
         key = f"{year}-W{week:02d}"
         sent = 0
         for sub in await self.repo.subscriptions_with_feed():
+            ident = ("weekly", sub.id, key)
             if not sub.weekly_summary or sub.last_weekly_key == key:
+                continue
+            if not self.retries.ready(ident, now):
                 continue
             lessons = await self.repo.lessons(sub.id)
             days = week_of(lessons, monday, self.tz, self._filter(sub))
             title = tr(sub.language, "title.coming_week")
             summary = WeekView(title, days, sub.language, self.tz, now)
-            if await self._notify(sub, render_text(summary), summary):
+            outcome = await self._push(ident, sub, render_text(summary), now, summary)
+            if outcome in SETTLED:
                 await self.repo.update(ChatRef(sub.platform, sub.chat_id), last_weekly_key=key)
-                sent += 1
+            sent += outcome is Delivery.SENT
         return sent
 
     async def send_reupload_notices(self, now: datetime) -> int:
@@ -576,14 +672,19 @@ class BotService:
         for sub in await self.repo.subscriptions_with_feed():
             if not self._stale_upload(sub) or sub.reupload_notified >= PARSER_VERSION:
                 continue
-            if await self._notify(sub, tr(sub.language, "upload_stale_notice")):
+            ident = ("reupload", sub.id, PARSER_VERSION)
+            if not self.retries.ready(ident, now):
+                continue
+            outcome = await self._push(ident, sub, tr(sub.language, "upload_stale_notice"), now)
+            if outcome in SETTLED:
                 await self.repo.update(
                     ChatRef(sub.platform, sub.chat_id), reupload_notified=PARSER_VERSION
                 )
-                sent += 1
+            sent += outcome is Delivery.SENT
         return sent
 
     async def prune(self, now: datetime) -> int:
+        self.retries.prune(now - timedelta(days=1))
         return await self.repo.prune_reminders(now - timedelta(days=2))
 
     # ------------------------------------------------------------------ helpers
@@ -722,8 +823,26 @@ class BotService:
         message = f"{sub.platform}:{sub.chat_id}".encode()
         return hmac.new(self._log_key, message, hashlib.sha256).hexdigest()[:12]
 
-    async def _notify(self, sub: Subscription, text: str, view: View | None = None) -> bool:
-        """Send ``text``; ``False`` if it could not be delivered for good.
+    async def _push(
+        self,
+        ident: Hashable,
+        sub: Subscription,
+        text: str,
+        now: datetime,
+        view: View | None = None,
+    ) -> Delivery:
+        """Send a scheduled push, counting a failure against its retries (see :class:`Retries`)."""
+        outcome = await self._notify(sub, text, view)
+        if outcome is Delivery.FAILED:
+            if not self.retries.failed(ident, now):
+                return Delivery.FAILED
+            log.warning("giving up on a message", extra={"chat": self._chat_tag(sub)})
+            return Delivery.GAVE_UP
+        self.retries.succeeded(ident)
+        return outcome
+
+    async def _notify(self, sub: Subscription, text: str, view: View | None = None) -> Delivery:
+        """Send ``text`` once and say how it went.
 
         A chat that is gone has its data deleted; a user who can no longer be messaged
         keeps the timetable but loses all pushes (reminders, change alerts, summaries).
@@ -736,7 +855,7 @@ class BotService:
                 await self.notifier.send(chat, text, view)
         except ChatUnavailable:
             await self.chat_gone(chat)
-            return False
+            return Delivery.GONE
         except NotificationsBlocked:
             log.info("notifications blocked, disabling them", extra={"chat": self._chat_tag(sub)})
             await self.repo.update(
@@ -746,10 +865,14 @@ class BotService:
                 notify_changes=False,
                 weekly_summary=False,
             )
-            return False
+            return Delivery.GONE
+        except PartiallyDelivered:
+            # The user has the start of the message; repeating it would be worse.
+            log.warning("message delivered only in part", extra={"chat": self._chat_tag(sub)})
         except Exception:  # one broken chat must not stop the job for everybody
             log.exception("failed to deliver a message", extra={"chat": self._chat_tag(sub)})
-        return True
+            return Delivery.FAILED
+        return Delivery.SENT
 
 
 __all__ = [
@@ -761,6 +884,7 @@ __all__ = [
     "NoFeedError",
     "NotificationsBlocked",
     "Notifier",
+    "PartiallyDelivered",
     "UserError",
     "utc_now",
 ]
