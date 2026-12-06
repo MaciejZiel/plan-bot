@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+import logging
+from collections.abc import AsyncIterator, Iterator
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -28,6 +29,21 @@ def fixture_bytes(name: str) -> bytes:
     if name == "sample.ics":
         return SAMPLE.read_bytes()
     return (FIXTURES / name).read_bytes()
+
+
+@pytest.fixture(autouse=True)
+def restore_root_logger() -> Iterator[None]:
+    """Undo configure_logging() calls made by a test.
+
+    Its handler writes to the stream pytest captured for that test, which is closed
+    afterwards; a later test that lowers the level to DEBUG would then make aiosqlite's
+    worker threads log into the closed stream ("Logging error ... closed file").
+    """
+    root = logging.getLogger()
+    handlers, level = root.handlers[:], root.level
+    yield
+    root.handlers[:] = handlers
+    root.setLevel(level)
 
 
 @pytest.fixture
