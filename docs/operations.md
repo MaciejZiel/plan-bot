@@ -17,7 +17,7 @@ Termux install. The ones you are most likely to touch:
 | `PLAN_BOT_REFRESH_MINUTES` | 30 | How often each feed link is downloaded again |
 | `PLAN_BOT_TICK_SECONDS` | 30 | Scheduler resolution: reminders are at most this late |
 | `PLAN_BOT_HEALTH_PORT` | 0 (off) | HTTP `GET <PLAN_BOT_BASE_PATH>/healthz` on `PLAN_BOT_HEALTH_HOST` |
-| `PLAN_BOT_HEARTBEAT_FILE` | empty (Docker: `/tmp/plan-bot.heartbeat`) | Touched after every good tick; `plan-bot healthcheck` reads it |
+| `PLAN_BOT_HEARTBEAT_FILE` | empty (Docker: `/tmp/plan-bot.heartbeat`) | Touched every tick interval while ticks succeed; `plan-bot healthcheck` reads it |
 | `PLAN_BOT_LOG_FORMAT` | `text` | `json` writes one object per line |
 
 ## Docker
@@ -42,10 +42,11 @@ Docker, install the extra with `uv sync --extra postgres`. Migrations run on sta
 
 ## Health
 
-- **Container health check.** The image runs `plan-bot healthcheck` every minute. The scheduler
-  touches `PLAN_BOT_HEARTBEAT_FILE` after each tick in which every job finished (each one reads
-  the database), and the check fails once the file is older than four ticks, at least two
-  minutes. A stuck event loop or a database that stopped answering turns the container
+- **Container health check.** The image runs `plan-bot healthcheck` every minute. While the last
+  finished tick had every job succeed (each one reads the database), the scheduler touches
+  `PLAN_BOT_HEARTBEAT_FILE` once per tick interval, also in the middle of a tick that is busy
+  sending for minutes. The check fails once the file is older than four ticks, at least two
+  minutes. A blocked event loop or a tick that failed (database down) turns the container
   unhealthy. Docker only reports it; restarting on it is up to your orchestrator.
 - **HTTP endpoint.** With `PLAN_BOT_HEALTH_PORT` set, `GET <base path>/healthz` returns 200 with
   `{"status": "ok", ...}` while the database answers and the scheduler ticks, and 503 otherwise.

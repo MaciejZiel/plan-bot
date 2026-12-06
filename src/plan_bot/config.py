@@ -78,7 +78,8 @@ class Settings:
     health_host: str = "127.0.0.1"
     health_port: int = 0
     base_path: str = ""
-    #: Touched after every successful scheduler tick; ``plan-bot healthcheck`` reads it.
+    #: Touched every tick interval while scheduler ticks succeed; ``plan-bot healthcheck``
+    #: reads it.
     heartbeat_file: str = ""
 
     @property

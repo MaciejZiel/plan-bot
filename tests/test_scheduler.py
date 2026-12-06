@@ -183,3 +183,59 @@ async def test_reminders_after_a_refresh_use_the_time_the_refresh_ended(
     await scheduler.tick()
     await scheduler.wait_for_refresh()
     assert seen[-1] == started + timedelta(minutes=5)
+
+
+async def test_the_heartbeat_keeps_beating_through_a_long_tick(
+    service: BotService, clock: FakeClock, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A Sunday fan-out or Telegram flood control can keep one tick busy for minutes.
+    gate = asyncio.Event()
+    calls = 0
+
+    async def weekly(now: datetime) -> int:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            await gate.wait()
+        return 0
+
+    monkeypatch.setattr(service, "send_weekly_summaries", weekly)
+    heartbeat = tmp_path / "heartbeat"
+    scheduler = Scheduler(service, tick_seconds=0.01, clock=clock, heartbeat=heartbeat)
+    stop = asyncio.Event()
+    task = asyncio.create_task(scheduler.run(stop))
+    for _ in range(500):  # bounded: until the second tick is stuck in the weekly job
+        if calls == 2:
+            break
+        await asyncio.sleep(0.01)
+    assert calls == 2
+    heartbeat.unlink()
+    for _ in range(500):
+        if heartbeat.exists():
+            break
+        await asyncio.sleep(0.01)
+    assert heartbeat.exists()
+    gate.set()
+    stop.set()
+    await asyncio.wait_for(task, timeout=5)
+
+
+async def test_no_heartbeat_before_the_first_tick_finished(
+    service: BotService, clock: FakeClock, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gate = asyncio.Event()
+
+    async def weekly(now: datetime) -> int:
+        await gate.wait()
+        return 0
+
+    monkeypatch.setattr(service, "send_weekly_summaries", weekly)
+    heartbeat = tmp_path / "heartbeat"
+    scheduler = Scheduler(service, tick_seconds=0.01, clock=clock, heartbeat=heartbeat)
+    stop = asyncio.Event()
+    task = asyncio.create_task(scheduler.run(stop))
+    await asyncio.sleep(0.1)
+    assert not heartbeat.exists()
+    gate.set()
+    stop.set()
+    await asyncio.wait_for(task, timeout=5)

@@ -26,9 +26,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   image's `/data/plan-bot.db`) and uses `DISCORD_DEV_GUILD_ID` instead of the old name.
 
 ### Added
-- `plan-bot healthcheck` and a Docker `HEALTHCHECK`: the scheduler touches
-  `PLAN_BOT_HEARTBEAT_FILE` after every tick whose jobs succeeded, and the check fails when the
-  file is older than four ticks (at least two minutes).
+- `plan-bot healthcheck` and a Docker `HEALTHCHECK`: while the last finished scheduler tick
+  succeeded, `PLAN_BOT_HEARTBEAT_FILE` is touched every tick interval (also during a long tick),
+  and the check fails when the file is older than four ticks (at least two minutes).
 - A reminder when a class starts ("Starting now: Algorithms and Data Structures"), on by default.
   `/remind start on|off` toggles it (Discord: `/remind start`), independent of the reminder before
   the class set with `/remind 15`; `/remind off` turns both off and `/remind list` shows both.
