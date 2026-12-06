@@ -42,55 +42,73 @@ Docker, install the extra with `uv sync --extra postgres`. Migrations run on sta
 
 ## Health
 
-- **Container health check.** The image runs `plan-bot healthcheck` every minute. While the last
-  finished tick had every job succeed (each one reads the database), the scheduler touches
-  `PLAN_BOT_HEARTBEAT_FILE` once per tick interval, also in the middle of a tick that is busy
-  sending for minutes. The check fails once the file is older than four ticks, at least two
-  minutes. A blocked event loop or a tick that failed (database down) turns the container
-  unhealthy. Docker only reports it; restarting on it is up to your orchestrator.
-- **HTTP endpoint.** With `PLAN_BOT_HEALTH_PORT` set, `GET <base path>/healthz` returns 200 with
-  `{"status": "ok", ...}` while the database answers and the scheduler ticks, and 503 otherwise.
-  It listens on `127.0.0.1` and exposes no user data.
+### Container health check
+
+The image runs `plan-bot healthcheck` every minute. While the last finished tick had every job
+succeed (each one reads the database), the scheduler touches `PLAN_BOT_HEARTBEAT_FILE` once per
+tick interval, also in the middle of a tick that is busy sending for minutes. The check fails once
+the file is older than four ticks, at least two minutes. A blocked event loop or a tick that
+failed (database down) turns the container unhealthy. Docker only reports it; restarting on it is
+up to your orchestrator.
+
+### HTTP endpoint
+
+With `PLAN_BOT_HEALTH_PORT` set, `GET <base path>/healthz` returns 200 with `{"status": "ok",
+...}` while the database answers and the scheduler ticks, and 503 otherwise. It listens on
+`127.0.0.1` and exposes no user data.
 
 ## What happens when things fail
 
-- **Rate limiting.** Every chat has a token bucket (default: a burst of 10 commands, then 30 per
-  minute). Commands that download a feed or read an upload cost 4 tokens and also draw from a
-  second bucket that holds one token and refills every 45 s (`PLAN_BOT_HEAVY_INTERVAL`), so one
-  chat can start about one heavy command per 45 s instead of seven per minute. A throttled chat is
-  warned once, then ignored until it has tokens again.
-- **Feed errors.** A failing feed is retried with exponential back-off, the stored snapshot keeps
-  answering `/next` and reminders, and the chat is told once after the third failure. Identical
-  links share one download for two minutes (at most 32 MB cached), at most four downloads run
-  at once, at most one per host, and one download may take at most 10 s. Links must use port 80,
-  443, 8080 or 8443 (any port with `PLAN_BOT_ALLOW_PRIVATE_URLS`). Error messages and logs never
-  contain parser output or host names. Feeds are refreshed in the background, so slow servers do
-  not delay reminders.
-- **A message that cannot be sent.** A reminder, weekly summary or re-upload notice is recorded
-  as sent only after Discord or Telegram accepted it. If the send fails, it is tried again on a
-  later tick, 30 s and then 60 s later, three tries in all; after that it is dropped with a
-  warning in the log. When the message may already be in the chat (a long message failed after
-  its first part, or the platform did not answer in time) it counts as sent: a rare lost
-  reminder is better than the same one three times. A user with closed DMs is not retried at
-  all, and a chat whose platform is not running (its token unset) gets failures, not silent
-  drops. Change alerts are not retried: a failed one is lost.
-- **Restarts.** Chats, settings, snapshots and the sent markers are in the database, so a restart
-  does not repeat a reminder that was delivered. The exception is a crash, or a failed database
-  write followed by a restart, between delivering a reminder and recording it; that one
-  reminder can arrive twice. Reminders are
-  matched against UTC instants, and series that carry a timezone are expanded in that timezone,
-  so they stay right across DST switches.
-- **Blocked bot.** When Telegram reports that a user blocked the bot, that chat's data is deleted.
-  On Discord a user who closed their DMs keeps the timetable but loses pushes; a deleted channel
-  or account has its data deleted (see [discord.md](discord.md)).
-- **Logs.** Chat ids are logged as a short keyed hash (HMAC with a key derived from the bot token,
-  so it cannot be reversed by hashing every possible id) and anything that looks like a bot token
-  is redacted.
+### Rate limiting
+
+Every chat has a token bucket (default: a burst of 10 commands, then 30 per minute). Commands that
+download a feed or read an upload cost 4 tokens and also draw from a second bucket that holds one
+token and refills every 45 s (`PLAN_BOT_HEAVY_INTERVAL`), so one chat can start about one heavy
+command per 45 s instead of seven per minute. A throttled chat is warned once, then ignored until
+it has tokens again.
+
+### Feed errors
+
+A failing feed is retried with exponential back-off, the stored snapshot keeps answering `/next`
+and reminders, and the chat is told once after the third failure. Identical links share one
+download for two minutes (at most 32 MB cached), at most four downloads run at once, at most one
+per host, and one download may take at most 10 s. Links must use port 80, 443, 8080 or 8443 (any
+port with `PLAN_BOT_ALLOW_PRIVATE_URLS`). Error messages and logs never contain parser output or
+host names. Feeds are refreshed in the background, so slow servers do not delay reminders.
+
+### A message that cannot be sent
+
+A reminder, weekly summary or re-upload notice is recorded as sent only after Discord or Telegram
+accepted it. If the send fails, it is tried again on a later tick, 30 s and then 60 s later, three
+tries in all; after that it is dropped with a warning in the log. When the message may already be
+in the chat (a long message failed after its first part, or the platform did not answer in time)
+it counts as sent: a rare lost reminder is better than the same one three times. A user with
+closed DMs is not retried at all, and a chat whose platform is not running (its token unset) gets
+failures, not silent drops. Change alerts are not retried: a failed one is lost.
+
+### Restarts
+
+Chats, settings, snapshots and the sent markers are in the database, so a restart does not repeat
+a reminder that was delivered. The exception is a crash, or a failed database write followed by a
+restart, between delivering a reminder and recording it; that one reminder can arrive twice.
+Reminders are matched against UTC instants, and series that carry a timezone are expanded in that
+timezone, so they stay right across DST switches.
+
+### Blocked bot
+
+When Telegram reports that a user blocked the bot, that chat's data is deleted. On Discord a user
+who closed their DMs keeps the timetable but loses pushes; a deleted channel or account has its
+data deleted (see [discord.md](discord.md)).
+
+### Logs
+
+Chat ids are logged as a short keyed hash (HMAC with a key derived from the bot token, so it
+cannot be reversed by hashing every possible id) and anything that looks like a bot token is
+redacted.
 
 Run one instance per database: the scheduler and Telegram long polling assume a single process.
 
 ## Self-hosting on Termux
-
 
 [`deploy/termux/`](../deploy/termux) runs the bot as a plain process on a self-hosted server running
 Termux (no Docker).
@@ -125,9 +143,7 @@ nano ~/.config/plan-bot/env           # paste DISCORD_BOT_TOKEN (and/or TELEGRAM
 > graceful stop) was exercised on Linux against a local fake Telegram API, but they have not yet
 > been run on a real Termux device.
 
-
 ## Privacy
-
 
 The public Discord bot has a short [privacy policy](../PRIVACY.md) and [terms](../TERMS.md).
 
