@@ -253,7 +253,7 @@ uv run plan-bot console --at 2026-10-12T07:45   # pretend it is a Monday morning
    with privacy mode on, so no extra settings are needed.
 
 Set only one of the tokens to run on just that platform. Discord needs the optional extra
-(`uv sync --extra discord`, or `pip install 'plan-bot[discord]'`).
+(`uv sync --extra discord`, or `pip install '.[discord]'` in a checkout; the package is not on PyPI).
 
 ### 3. Run it
 
