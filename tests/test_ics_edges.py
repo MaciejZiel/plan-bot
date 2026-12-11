@@ -304,3 +304,70 @@ def test_loops_over_feed_contents_watch_the_clock(monkeypatch: pytest.MonkeyPatc
     with pytest.raises(FeedTooComplex, match="too complex"):
         expand(_calendar_body(events), HOSTILE_WINDOW, WARSAW, seconds=1.0)
     assert now[0] < 3  # stopped after about ten clock reads, not after 5000 events
+
+
+# A Monday lecture with a real VTIMEZONE, cancelled for two days with all-day EXDATEs, the
+# way some calendar exports write a day off. 2 Nov is after the switch to winter time.
+ALL_DAY_EXDATE = b"""BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//plan-bot tests//EN
+BEGIN:VTIMEZONE
+TZID:Europe/Warsaw
+BEGIN:DAYLIGHT
+TZOFFSETFROM:+0100
+TZOFFSETTO:+0200
+TZNAME:CEST
+DTSTART:19700329T020000
+RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU
+END:DAYLIGHT
+BEGIN:STANDARD
+TZOFFSETFROM:+0200
+TZOFFSETTO:+0100
+TZNAME:CET
+DTSTART:19701025T030000
+RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU
+END:STANDARD
+END:VTIMEZONE
+BEGIN:VEVENT
+UID:exdate-date@fixture.example
+DTSTAMP:20260901T000000Z
+DTSTART;TZID=Europe/Warsaw:20261019T081500
+DTEND;TZID=Europe/Warsaw:20261019T094500
+RRULE:FREQ=WEEKLY;COUNT=5
+EXDATE;VALUE=DATE:20261102,20261109
+SUMMARY:Databases (lecture)
+END:VEVENT
+END:VCALENDAR
+"""
+
+
+def test_all_day_exdate_cancels_that_days_occurrence() -> None:
+    lessons = expand(ALL_DAY_EXDATE, Window(warsaw(2026, 10, 1), warsaw(2026, 12, 1)), WARSAW)
+    assert [les.start.date().isoformat() for les in lessons] == [
+        "2026-10-19",
+        "2026-10-26",
+        "2026-11-16",
+    ]
+    assert {(les.start.hour, les.start.minute) for les in lessons} == {(8, 15)}
+
+
+def test_all_day_exdate_of_a_utc_series_uses_the_bots_timezone() -> None:
+    # 23:30Z on a Sunday is 00:30 on Monday in Warsaw, so "16 Nov" means the 15 Nov 23:30Z one.
+    feed = b"""BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//plan-bot tests//EN
+BEGIN:VEVENT
+UID:exdate-date-utc@fixture.example
+DTSTART:20261108T233000Z
+DTEND:20261109T003000Z
+RRULE:FREQ=WEEKLY;COUNT=3
+EXDATE;VALUE=DATE:20261116
+SUMMARY:Night lab
+END:VEVENT
+END:VCALENDAR
+"""
+    lessons = expand(feed, Window(warsaw(2026, 11, 1), warsaw(2026, 12, 1)), WARSAW)
+    assert [les.start.astimezone(WARSAW).date().isoformat() for les in lessons] == [
+        "2026-11-09",
+        "2026-11-23",
+    ]

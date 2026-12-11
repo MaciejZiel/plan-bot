@@ -6,6 +6,7 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 
 from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -55,7 +56,12 @@ async def build_app(
         service = BotService(
             Repository(session_factory(engine)), fetcher, settings, clock=clock, notifier=notifier
         )
-        scheduler = Scheduler(service, tick_seconds=settings.tick_seconds, clock=clock)
+        scheduler = Scheduler(
+            service,
+            tick_seconds=settings.tick_seconds,
+            clock=clock,
+            heartbeat=Path(settings.heartbeat_file) if settings.heartbeat_file else None,
+        )
         limiter = (
             RateLimiter(burst=settings.rate_burst, per_minute=settings.rate_per_minute)
             if rate_limit

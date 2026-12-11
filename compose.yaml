@@ -2,6 +2,8 @@
 # docker compose --profile postgres up -d --build
 #   -> also starts PostgreSQL; set DATABASE_URL in .env to
 #      postgresql+asyncpg://planbot:planbot@postgres:5432/planbot
+# Without DATABASE_URL in .env the image's default applies: SQLite in /data.
+# `docker compose ps` shows the health check (scheduler heartbeat).
 services:
   bot:
     build: .

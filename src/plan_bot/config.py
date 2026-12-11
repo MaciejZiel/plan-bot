@@ -78,6 +78,14 @@ class Settings:
     health_host: str = "127.0.0.1"
     health_port: int = 0
     base_path: str = ""
+    #: Touched every tick interval while scheduler ticks succeed; ``plan-bot healthcheck``
+    #: reads it.
+    heartbeat_file: str = ""
+
+    @property
+    def stale_after_seconds(self) -> float:
+        """How long without a scheduler tick before the bot counts as stuck."""
+        return max(self.tick_seconds * 4, 120)
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> Settings:
@@ -126,4 +134,5 @@ class Settings:
             health_host=env.get("PLAN_BOT_HEALTH_HOST", "127.0.0.1").strip() or "127.0.0.1",
             health_port=_int(env, "PLAN_BOT_HEALTH_PORT", 0),
             base_path=base_path,
+            heartbeat_file=env.get("PLAN_BOT_HEARTBEAT_FILE", "").strip(),
         )

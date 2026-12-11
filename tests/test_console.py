@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import io
+import os
+import time
+from pathlib import Path
 
 import pytest
 
@@ -62,3 +65,33 @@ def test_cli(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     monkeypatch.setenv("PLAN_BOT_TIMEZONE", "Nowhere/Land")
     assert main(["console"]) == 2
     assert "configuration error" in capsys.readouterr().out
+
+
+def test_healthcheck_reads_the_heartbeat_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    heartbeat = tmp_path / "heartbeat"
+    monkeypatch.setenv("PLAN_BOT_HEARTBEAT_FILE", str(heartbeat))
+    monkeypatch.setenv("PLAN_BOT_TICK_SECONDS", "30")
+    assert main(["healthcheck"]) == 1  # the scheduler has not ticked yet
+    heartbeat.touch()
+    assert main(["healthcheck"]) == 0
+    two_minutes_ago = time.time() - 121
+    os.utime(heartbeat, (two_minutes_ago, two_minutes_ago))
+    assert main(["healthcheck"]) == 1
+    assert "no scheduler tick for 121 s" in capsys.readouterr().out
+
+
+def test_healthcheck_needs_a_heartbeat_file(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.delenv("PLAN_BOT_HEARTBEAT_FILE", raising=False)
+    assert main(["healthcheck"]) == 1  # Docker reserves exit code 2
+    assert "PLAN_BOT_HEARTBEAT_FILE" in capsys.readouterr().out
+
+
+def test_healthcheck_reports_a_config_error_as_unhealthy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("PLAN_BOT_TIMEZONE", "Nowhere/Land")
+    assert main(["healthcheck"]) == 1

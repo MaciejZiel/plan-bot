@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import pytest
 
@@ -134,3 +136,106 @@ async def test_cancelling_run_cancels_the_refresh(
         await task
     assert scheduler._refreshing is not None
     assert scheduler._refreshing.cancelled()
+
+
+async def test_a_good_tick_touches_the_heartbeat_file(
+    service: BotService, clock: FakeClock, tmp_path: Path
+) -> None:
+    heartbeat = tmp_path / "heartbeat"
+    scheduler = Scheduler(service, clock=clock, heartbeat=heartbeat)
+    await scheduler.tick()
+    await scheduler.wait_for_refresh()
+    assert heartbeat.exists()
+    assert time.time() - heartbeat.stat().st_mtime < 5
+
+
+async def test_a_failing_tick_leaves_the_heartbeat_alone(
+    service: BotService, clock: FakeClock, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def broken(now: datetime) -> int:
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(service, "send_due_reminders", broken)
+    heartbeat = tmp_path / "heartbeat"
+    scheduler = Scheduler(service, clock=clock, heartbeat=heartbeat)
+    await scheduler.tick()
+    await scheduler.wait_for_refresh()
+    assert not heartbeat.exists()
+
+
+async def test_reminders_after_a_refresh_use_the_time_the_refresh_ended(
+    service: BotService, clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started = clock.now
+    seen: list[datetime] = []
+
+    async def slow_refresh(now: datetime) -> int:
+        clock.now = started + timedelta(minutes=5)
+        return 0
+
+    async def reminders(now: datetime) -> int:
+        seen.append(now)
+        return 0
+
+    monkeypatch.setattr(service, "refresh_due", slow_refresh)
+    monkeypatch.setattr(service, "send_due_reminders", reminders)
+    scheduler = Scheduler(service, clock=clock)
+    await scheduler.tick()
+    await scheduler.wait_for_refresh()
+    assert seen[-1] == started + timedelta(minutes=5)
+
+
+async def test_the_heartbeat_keeps_beating_through_a_long_tick(
+    service: BotService, clock: FakeClock, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A Sunday fan-out or Telegram flood control can keep one tick busy for minutes.
+    gate = asyncio.Event()
+    calls = 0
+
+    async def weekly(now: datetime) -> int:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            await gate.wait()
+        return 0
+
+    monkeypatch.setattr(service, "send_weekly_summaries", weekly)
+    heartbeat = tmp_path / "heartbeat"
+    scheduler = Scheduler(service, tick_seconds=0.01, clock=clock, heartbeat=heartbeat)
+    stop = asyncio.Event()
+    task = asyncio.create_task(scheduler.run(stop))
+    for _ in range(500):  # bounded: until the second tick is stuck in the weekly job
+        if calls == 2:
+            break
+        await asyncio.sleep(0.01)
+    assert calls == 2
+    heartbeat.unlink()
+    for _ in range(500):
+        if heartbeat.exists():
+            break
+        await asyncio.sleep(0.01)
+    assert heartbeat.exists()
+    gate.set()
+    stop.set()
+    await asyncio.wait_for(task, timeout=5)
+
+
+async def test_no_heartbeat_before_the_first_tick_finished(
+    service: BotService, clock: FakeClock, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gate = asyncio.Event()
+
+    async def weekly(now: datetime) -> int:
+        await gate.wait()
+        return 0
+
+    monkeypatch.setattr(service, "send_weekly_summaries", weekly)
+    heartbeat = tmp_path / "heartbeat"
+    scheduler = Scheduler(service, tick_seconds=0.01, clock=clock, heartbeat=heartbeat)
+    stop = asyncio.Event()
+    task = asyncio.create_task(scheduler.run(stop))
+    await asyncio.sleep(0.1)
+    assert not heartbeat.exists()
+    gate.set()
+    stop.set()
+    await asyncio.wait_for(task, timeout=5)

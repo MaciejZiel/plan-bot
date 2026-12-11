@@ -14,10 +14,11 @@ from typing import Any
 
 import aiohttp
 
+from plan_bot.adapters import CONNECT_SECONDS, may_have_arrived
 from plan_bot.commands import COMMANDS, CommandRouter, Reply, parse_command, split_message
 from plan_bot.i18n import LANGS
 from plan_bot.repository import ChatRef
-from plan_bot.service import ChatUnavailable
+from plan_bot.service import ChatUnavailable, MaybeDelivered
 
 log = logging.getLogger(__name__)
 
@@ -28,11 +29,18 @@ API_URL = "https://api.telegram.org"
 
 class TelegramError(Exception):
     def __init__(
-        self, description: str, retry_after: float | None = None, error_code: int | None = None
+        self,
+        description: str,
+        retry_after: float | None = None,
+        error_code: int | None = None,
+        *,
+        timed_out: bool = False,
     ) -> None:
         super().__init__(description)
         self.retry_after = retry_after
         self.error_code = error_code
+        #: No answer in time after the request went out: Telegram may have acted on it.
+        self.timed_out = timed_out
 
     @property
     def chat_gone(self) -> bool:
@@ -63,12 +71,18 @@ class TelegramApi:
             async with self._session.post(
                 self._url + method,
                 json={k: v for k, v in params.items() if v is not None},
-                timeout=aiohttp.ClientTimeout(total=http_timeout),
+                # With only ``total``, a hung connect ends in a bare TimeoutError that looks
+                # like a request the server may have seen; ``connect`` tells them apart.
+                timeout=aiohttp.ClientTimeout(
+                    total=http_timeout, connect=min(CONNECT_SECONDS, http_timeout / 2)
+                ),
             ) as response:
                 data = await response.json(content_type=None)
         except (aiohttp.ClientError, TimeoutError, ValueError) as exc:
             # Never include the exception text: aiohttp puts the URL (with the token) in it.
-            raise TelegramError(f"{method} failed: {type(exc).__name__}") from None
+            raise TelegramError(
+                f"{method} failed: {type(exc).__name__}", timed_out=may_have_arrived(exc)
+            ) from None
         if not isinstance(data, dict) or not data.get("ok"):
             data = data if isinstance(data, dict) else {}
             retry = (data.get("parameters") or {}).get("retry_after")
@@ -149,6 +163,8 @@ class TelegramAdapter:
             except TelegramError as exc:
                 if exc.chat_gone:
                     raise ChatUnavailable(str(exc)) from None
+                if index or exc.timed_out:
+                    raise MaybeDelivered(f"part {index + 1} of {len(parts)} failed") from exc
                 raise
 
     async def _send_part(self, chat: ChatRef, part: str, markup: dict[str, Any] | None) -> None:

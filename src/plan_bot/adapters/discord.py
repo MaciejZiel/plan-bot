@@ -30,10 +30,16 @@ from discord.app_commands import locale_str
 
 from plan_bot import intent as intent_rules
 from plan_bot.adapters import discord_render as render
+from plan_bot.adapters import may_have_arrived
 from plan_bot.commands import COMMANDS, Button, CommandSpec, Reply, menu_buttons, parse_command
 from plan_bot.i18n import DEFAULT_LANG, LANG_NAMES, LANGS, lang_for_locale, tr
 from plan_bot.repository import ChatRef
-from plan_bot.service import ChatUnavailable, NotificationsBlocked, UserError
+from plan_bot.service import (
+    ChatUnavailable,
+    MaybeDelivered,
+    NotificationsBlocked,
+    UserError,
+)
 from plan_bot.views import View
 
 log = logging.getLogger(__name__)
@@ -588,8 +594,10 @@ class DiscordAdapter:
     async def send(self, chat: ChatRef, text: str, view: View | None = None) -> None:
         """Push a notification (reminder, change alert, weekly summary).
 
-        Raises :class:`ChatUnavailable` when the channel or user is gone and
-        :class:`NotificationsBlocked` when a user does not accept DMs from the bot.
+        Raises :class:`ChatUnavailable` when the channel or user is gone,
+        :class:`NotificationsBlocked` when a user does not accept DMs from the bot and
+        :class:`MaybeDelivered` when the message may already be there (a long text failed
+        after its first message, or Discord did not answer in time).
         """
         kind, ident = parse_target(chat)
         target = await self._target(kind, ident)
@@ -599,6 +607,7 @@ class DiscordAdapter:
         else:
             messages = [[e] for e in render.text_embeds(text)]
             rows = ()
+        index = 0
         try:
             for index, embeds in enumerate(messages):
                 kwargs: dict[str, Any] = {"embeds": embeds}
@@ -612,6 +621,10 @@ class DiscordAdapter:
             if kind == "user":
                 raise NotificationsBlocked(f"user {ident} does not accept DMs") from None
             raise ChatUnavailable(f"no permission to post in channel {ident}") from None
+        except Exception as exc:  # outages and timeouts are not always HTTPException
+            if index or may_have_arrived(exc):
+                raise MaybeDelivered(f"message {index + 1} of {len(messages)} failed") from exc
+            raise
 
     # --------------------------------------------------------------- lifecycle
 

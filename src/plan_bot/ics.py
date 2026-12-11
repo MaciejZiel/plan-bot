@@ -205,16 +205,32 @@ def _expand_series(
         if rid is not None:
             by_rid[rid.astimezone(UTC)] = event
 
-    excluded = {d.astimezone(UTC) for d in _date_list(master, "EXDATE", tz, budget)}
+    excluded: set[datetime] = set()
+    excluded_days: set[date] = set()
+    for value in _date_list(master, "EXDATE", tz, budget):
+        if isinstance(value, datetime):
+            excluded.add(value.astimezone(UTC))
+        else:
+            excluded_days.add(value)
+    # A UTC series has no local calendar of its own; read its dates in the bot's timezone.
+    day_tz = default_tz if _is_utc(tz) else tz
+
+    def is_excluded(original: datetime) -> bool:
+        return (
+            original.astimezone(UTC) in excluded
+            or original.astimezone(day_tz).date() in excluded_days
+        )
+
     starts = set(_rrule_starts(master, dtstart, window, duration, budget))
-    starts.update(_date_list(master, "RDATE", tz, budget))
+    # A date-only RDATE would be an all-day class; those are skipped like all-day series.
+    starts.update(d for d in _date_list(master, "RDATE", tz, budget) if isinstance(d, datetime))
     starts.add(dtstart)
 
     seen_rids: set[datetime] = set()
     for index, original in enumerate(sorted(starts)):
         budget.tick(index)
         rid_utc = original.astimezone(UTC)
-        if rid_utc in excluded:
+        if is_excluded(original):
             continue
         seen_rids.add(rid_utc)
         key = _occurrence_key(uid, original)
@@ -229,7 +245,7 @@ def _expand_series(
     # An override may move an occurrence into the window from outside it.
     for index, (rid_utc, override) in enumerate(by_rid.items()):
         budget.tick(index)
-        if rid_utc in seen_rids or rid_utc in excluded:
+        if rid_utc in seen_rids or is_excluded(rid_utc):
             continue
         lesson = _lesson_from(
             override, key=_occurrence_key(uid, rid_utc), default_tz=default_tz, fallback=master
@@ -421,7 +437,14 @@ def _aware(value: object, default_tz: tzinfo) -> datetime | None:
     return None
 
 
-def _date_list(event: Component, name: str, tz: tzinfo, budget: _Budget) -> Iterator[datetime]:
+def _is_utc(tz: tzinfo) -> bool:
+    return tz is UTC or str(tz) in {"UTC", "Etc/UTC", "Z"}
+
+
+def _date_list(
+    event: Component, name: str, tz: tzinfo, budget: _Budget
+) -> Iterator[datetime | date]:
+    """The event's ``name`` values: aware datetimes, and plain dates for date-only values."""
     values = event.get(name)
     if values is None:
         return
@@ -437,6 +460,8 @@ def _date_list(event: Component, name: str, tz: tzinfo, budget: _Budget) -> Iter
             moment = _aware(item.dt, tz)
             if moment is not None:
                 yield moment
+            elif isinstance(item.dt, date):
+                yield item.dt
 
 
 def _categories(value: object) -> Iterable[str]:
